@@ -4,6 +4,7 @@
   "installCommand": "npm --prefix web ci",
   "buildCommand": "npm --prefix web run build",
   "outputDirectory": "web/dist",
+  "proxy": { "entrypoint": "web/proxy.js" },
   "cleanUrls": true,
   "redirects": [
     { "source": "/register", "destination": "/", "permanent": true },
