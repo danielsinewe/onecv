@@ -42,7 +42,7 @@ const cookieNames = ['datafast_visitor_id', 'datafast_session_id', 'datafast_vis
 const qaKeys = ['qa', '__qa', 'test_mode', 'owner_preview', 'preview_qa', 'portfolio_internal', 'onecv_qa', 'launch_qa'];
 const sensitiveKeys = /^(?:token|access_?token|refresh_?token|id_?token|session_?id|session_?token|authorization|code)$/i;
 // Exact known crawler/link-preview products missing from the current SDK classifier.
-const previewAgents = /(?:^|[\s;(])(?:PetalBot|Slackbot-LinkExpanding|facebookexternalhit)(?:\/[0-9.]+)?(?=$|[\s;,)])/i;
+const previewAgents = /(?:^|[\s;(])(?:PetalBot|Bytespider|Googlebot|Google-InspectionTool|AhrefsBot|SemrushBot|Slackbot-LinkExpanding|facebookexternalhit|Twitterbot|LinkedInBot|Discordbot|TelegramBot)(?:\/[0-9.]+)?(?=$|[\s;,)])/i;
 const campaignValue = (() => {
     try {
         return new RegExp('^[\\p{L}\\p{N}][\\p{L}\\p{N} ._~+-]*$', 'u');
@@ -171,6 +171,8 @@ export function hasDataFastConsent() {
             classifyAICrawlerUserAgent(navigator.userAgent) ||
             ['1', 'yes'].includes(navigator.doNotTrack ?? '') ||
             navigator.globalPrivacyControl)
+            return false;
+        if (getCookie('datafast_ignore') === 'true')
             return false;
         try {
             if (localStorage.getItem('datafast_ignore') === 'true')
