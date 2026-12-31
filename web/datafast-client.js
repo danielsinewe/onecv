@@ -24,9 +24,12 @@ const site = {
 };
 export const dataFastConsentKey = site.key;
 export const dataFastConsentEvent = site.key + ':change';
+export const dataFastDenialCookie = '__Host-' + site.key + '_denied';
 const lifetime = 30 * 24 * 60 * 60 * 1000;
 let memoryChoice = null;
 let memoryOnly = false;
+let memoryVeto = false;
+let deniedChoice = null;
 let identity = null;
 let lastPage = '';
 let renderedPath;
@@ -36,7 +39,33 @@ const qaKeys = ['qa', '__qa', 'test_mode', 'owner_preview', 'preview_qa', 'portf
 const sensitiveKeys = /^(?:token|access_?token|refresh_?token|id_?token|session_?id|session_?token|authorization|code)$/i;
 // Exact known crawler/link-preview products missing from the current SDK classifier.
 const previewAgents = /(?:^|[\s;(])(?:PetalBot|Slackbot-LinkExpanding|facebookexternalhit)(?:\/[0-9.]+)?(?=$|[\s;,)])/i;
+const campaignValue = (() => {
+    try {
+        return new RegExp('^[\\p{L}\\p{N}][\\p{L}\\p{N} ._~+-]*$', 'u');
+    }
+    catch {
+        return /^[A-Za-z0-9][A-Za-z0-9 ._~+-]*$/;
+    }
+})();
+function denialVeto() {
+    if (memoryVeto)
+        return true;
+    try {
+        return getCookie(dataFastDenialCookie) === '1';
+    }
+    catch {
+        return null;
+    }
+}
 export function getDataFastChoice() {
+    const veto = denialVeto();
+    if (veto === null)
+        return null;
+    if (veto) {
+        if (!deniedChoice || deniedChoice.expiresAt <= Date.now())
+            deniedChoice = { allowed: false, expiresAt: Date.now() + lifetime };
+        return deniedChoice;
+    }
     try {
         const raw = memoryOnly ? memoryChoice : JSON.parse(localStorage.getItem(dataFastConsentKey) ?? 'null');
         return raw && typeof raw.allowed === 'boolean' && Number.isFinite(raw.expiresAt) &&
@@ -49,8 +78,7 @@ export function getDataFastChoice() {
 function clearIdentity() {
     identity = null;
     lastPage = '';
-    for (const controller of pending)
-        controller.abort();
+    pending.forEach(controller => controller.abort());
     pending.clear();
     if (typeof window === 'undefined')
         return;
@@ -81,8 +109,7 @@ function clearIdentity() {
 function stopWithoutPermission() {
     identity = null;
     lastPage = '';
-    for (const controller of pending)
-        controller.abort();
+    pending.forEach(controller => controller.abort());
     pending.clear();
     // An unasked visitor's legacy ID is neither read nor reset before a choice.
     try {
@@ -93,12 +120,39 @@ function stopWithoutPermission() {
 }
 export function setDataFastChoice(allowed) {
     memoryChoice = { allowed, expiresAt: Date.now() + lifetime };
+    if (!allowed) {
+        memoryVeto = true;
+        deniedChoice = memoryChoice;
+        try {
+            document.cookie = dataFastDenialCookie + '=1; Max-Age=31536000; Path=/; Secure; SameSite=Lax';
+        }
+        catch { /* Current-page veto still applies. */ }
+    }
+    let written = false;
     try {
-        localStorage.setItem(dataFastConsentKey, JSON.stringify(memoryChoice));
-        memoryOnly = false;
+        const stored = JSON.stringify(memoryChoice);
+        localStorage.setItem(dataFastConsentKey, stored);
+        written = localStorage.getItem(dataFastConsentKey) === stored;
+        memoryOnly = !written;
     }
     catch {
         memoryOnly = true;
+    }
+    if (!allowed && !written) {
+        try {
+            localStorage.removeItem(dataFastConsentKey);
+        }
+        catch { /* The host-only denial cookie overrides a stale grant. */ }
+    }
+    if (allowed && written) {
+        try {
+            document.cookie = dataFastDenialCookie + '=; Max-Age=0; Path=/; Secure; SameSite=Lax';
+            if (getCookie(dataFastDenialCookie) !== '1') {
+                memoryVeto = false;
+                deniedChoice = null;
+            }
+        }
+        catch { /* A denial cannot be lifted without verifiable persistence. */ }
     }
     if (!allowed)
         clearIdentity();
@@ -137,7 +191,7 @@ function campaigns(url) {
         const values = url.searchParams.getAll(key);
         const value = values[0]?.normalize('NFC');
         if (values.length === 1 && value && value.length <= 64 &&
-            /^[\p{L}\p{N}][\p{L}\p{N} ._~+-]*$/u.test(value) &&
+            campaignValue.test(value) &&
             !/https?|www\.|[0-9]{10,}/i.test(value))
             clean.set(key, value);
     }
@@ -145,8 +199,11 @@ function campaigns(url) {
 }
 function publicHref(url) {
     const path = url.pathname === '/' ? '/' : url.pathname.replace(/\/$/, '');
+    let sensitive = false;
+    url.searchParams.forEach((_value, key) => { if (sensitiveKeys.test(key))
+        sensitive = true; });
     if (!site.paths.includes(path) || url.search.length > 2048 ||
-        [...url.searchParams.keys()].some(key => sensitiveKeys.test(key)))
+        sensitive)
         return null;
     const publicPath = site.aliases[path] ?? path;
     const href = new URL(publicPath, 'https://' + site.domain);
@@ -223,7 +280,8 @@ function send(goal) {
         if (document.querySelector('script[data-website-id="' + site.websiteId + '"]'))
             return;
         const url = new URL(window.location.href);
-        const sameRoute = !renderedPath || (url.pathname.replace(/\/$/, '') || '/') === (renderedPath.replace(/\/$/, '') || '/');
+        const sameRoute = renderedPath === undefined || (typeof renderedPath === 'string' &&
+            (url.pathname.replace(/\/$/, '') || '/') === (renderedPath.replace(/\/$/, '') || '/'));
         const page = sameRoute ? publicHref(url) : null;
         if (!page)
             lastPage = '';
@@ -290,6 +348,8 @@ export function mountDataFast(pathname) {
         clearIdentity();
         memoryOnly = false;
         memoryChoice = null;
+        memoryVeto = false;
+        deniedChoice = null;
         sync();
         window.dispatchEvent(new Event(dataFastConsentEvent));
     };

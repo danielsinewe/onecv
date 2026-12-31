@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripTypeScriptTypes } from 'node:module';
 import { generateVisitorId, generateSessionId } from 'datafast';
 
-const config = {"domain": "1cv.app", "goal": "onecv_command_generated"};
+const config = {"domain": "1cv.app", "goal": "onecv_command_generated", "key": "onecv_datafast_consent_v1"};
 const source = fileURLToPath(new URL("../datafast-client.js", import.meta.url));
 const temporary = mkdtempSync(join(dirname(source), '.datafast-test-'));
 const saved = new Map();
@@ -16,6 +16,8 @@ let cookieReads = 0;
 let cookieWrites = 0;
 let legacyTag = true;
 let blockedStorage = false;
+let failedWrites = false;
+let removalAttempts = 0;
 let blockedCookies = false;
 let timerId = 0;
 const timers = new Map();
@@ -41,7 +43,8 @@ const documentMock = {
     if (content) {
       assert.match(value, /; Secure; SameSite=Lax/);
       const seconds = Number(/Max-Age=([0-9]+)/.exec(value)?.[1]);
-      assert.ok(Number.isInteger(seconds) && seconds >= 0 && seconds <= 30 * 86400);
+      assert.ok(Number.isInteger(seconds) && seconds >= 0 && seconds <= (name.startsWith('__Host-') ? 365 : 30) * 86400);
+      if (name.startsWith('__Host-')) assert.doesNotMatch(value, /;\s*Domain=/i);
     }
     const expiry = /(?:^|;)\s*expires=([^;]+)/i.exec(value)?.[1];
     if (/max-age=0(?:;|$)/i.test(value) || expiry && Date.parse(expiry) < Date.now()) cookies.delete(name);
@@ -50,8 +53,8 @@ const documentMock = {
 };
 const local = {
   getItem(key) { if (blockedStorage) throw Error('Storage unavailable'); return storage.get(key) ?? null; },
-  setItem(key, value) { if (blockedStorage) throw Error('Storage unavailable'); storage.set(key, value); },
-  removeItem(key) { if (blockedStorage) throw Error('Storage unavailable'); storage.delete(key); },
+  setItem(key, value) { if (blockedStorage || failedWrites) throw Error('Storage unavailable'); storage.set(key, value); },
+  removeItem(key) { if (key === config.key) removalAttempts++; if (blockedStorage || failedWrites) throw Error('Storage unavailable'); storage.delete(key); },
 };
 try {
   replace('window', windowMock); replace('document', documentMock); replace('navigator', navigatorMock);
@@ -69,7 +72,7 @@ try {
   const stop = api.mountDataFast('/');
   try {
     api.captureDataFastGoal(config.goal);
-    assert.equal(requests.length, 0); assert.equal(cookieReads, 0); assert.equal(cookieWrites, 0);
+    assert.equal(requests.length, 0); assert.equal(cookieWrites, 0); assert.equal(cookies.get('datafast_visitor_id'), visitor);
     api.setDataFastChoice(true); assert.equal(requests.length, 0, 'old tag is sole owner before cutover');
     api.setDataFastChoice(false); assert.equal(cookies.get('datafast_visitor_id'), visitor);
     legacyTag = false;
@@ -94,6 +97,7 @@ try {
     try { Date.now = () => originalNow() + 60000; windowMock.dispatchEvent(new Event('focus')); }
     finally { Date.now = originalNow; }
     assert.equal(requests.length, before, 'returning focus cannot inflate pageviews');
+    const transition = api.mountDataFast(null); transition(); assert.equal(requests.length, before, 'transitional null route remains excluded');
     const raced = api.mountDataFast('/person/private-id'); raced(); assert.equal(requests.length, before);
     windowMock.location = new URL(`https://${config.domain}/person/private-id?token=secret#profile`);
     api.captureDataFastGoal(config.goal);
@@ -126,15 +130,43 @@ try {
     assert.ok(requests.some(request => request.signal.aborted), 'withdrawal aborts pending requests');
     assert.equal(api.hasDataFastConsent(), false); assert.equal(cookies.has('datafast_visitor_id'), false);
     api.captureDataFastGoal(config.goal); assert.equal(requests.length, before);
+    api.setDataFastChoice(true);
     for (const expiresAt of [Date.now() - 1, Date.now() + 31 * 86400000, 'never']) {
       storage.set(api.dataFastConsentKey, JSON.stringify({ allowed: true, expiresAt })); assert.equal(api.hasDataFastConsent(), false);
     }
     storage.set(api.dataFastConsentKey, 'invalid'); assert.equal(api.hasDataFastConsent(), false);
-    blockedStorage = true; blockedCookies = true;
-    api.setDataFastChoice(true); assert.equal(api.hasDataFastConsent(), true);
-    api.captureDataFastGoal(config.goal); const memory = requests.at(-1).payload;
-    api.captureDataFastGoal(config.goal); assert.equal(requests.at(-1).payload.visitorId, memory.visitorId); assert.equal(requests.at(-1).payload.sessionId, memory.sessionId);
-    api.setDataFastChoice(false); assert.equal(api.hasDataFastConsent(), false);
+    storage.delete(api.dataFastConsentKey);
+    api.setDataFastChoice(true);
+    assert.equal(api.hasDataFastConsent(), true);
+    const staleGrant = storage.get(api.dataFastConsentKey);
+    failedWrites = true;
+    api.setDataFastChoice(false);
+    assert.equal(storage.get(api.dataFastConsentKey), staleGrant, 'fixture retains an unwritable stale grant');
+    assert.ok(removalAttempts > 0, 'failed decline tries removing stale grant');
+    assert.equal(cookies.get(api.dataFastDenialCookie), '1');
+    assert.equal(api.hasDataFastConsent(), false);
+    const reloadPath = join(temporary, 'reload.mjs');
+    writeFileSync(reloadPath, stripTypeScriptTypes(readFileSync(source, 'utf8')));
+    const reloaded = await import(pathToFileURL(reloadPath).href);
+    assert.equal(reloaded.getDataFastChoice().allowed, false, 'host-only veto survives reload with old stored grant');
+    const declined = requests.length;
+    reloaded.captureDataFastGoal(config.goal); assert.equal(requests.length, declined);
+    reloaded.setDataFastChoice(true); assert.equal(reloaded.hasDataFastConsent(), false, 'failed regrant cannot remove veto');
+    assert.equal(cookies.get(api.dataFastDenialCookie), '1');
+    failedWrites = false;
+    reloaded.setDataFastChoice(true); assert.equal(reloaded.hasDataFastConsent(), true);
+    assert.equal(cookies.has(api.dataFastDenialCookie), false);
+    assert.equal(JSON.parse(storage.get(api.dataFastConsentKey)).allowed, true);
+    const resumed = requests.length; reloaded.captureDataFastGoal(config.goal); assert.equal(requests.length, resumed + 1, 'successful persisted regrant resumes actual SDK delivery');
+    const changed = new Event('storage'); Object.defineProperty(changed, 'key', { value: api.dataFastConsentKey });
+    windowMock.dispatchEvent(changed); assert.equal(api.hasDataFastConsent(), true, 'another tab accepts a successfully persisted explicit regrant');
+    blockedCookies = true;
+    assert.equal(reloaded.hasDataFastConsent(), false, 'unreadable denial cookie fails closed');
+    blockedCookies = false;
+    reloaded.setDataFastChoice(false);
+    blockedStorage = true;
+    reloaded.setDataFastChoice(true); assert.equal(reloaded.hasDataFastConsent(), false, 'blocked storage cannot lift a denial');
+    reloaded.setDataFastChoice(false);
     console.log('Verified real SDK privacy gates, tag hold, legacy ID continuity, shared conversion identity, private virtual goal, no private visits, sanitized referrals/campaigns and blocked storage for', config.domain);
   } finally { stop(); }
   assert.equal(timers.size, 0);
