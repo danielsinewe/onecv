@@ -105,13 +105,25 @@ try {
     assert.doesNotMatch(JSON.stringify(requests.at(-1).payload), /private|person|secret|profile|token/);
     before = requests.length;
     api.captureDataFastGoal('forged_goal'); assert.equal(requests.length, before);
-    for (const [name, value] of [['doNotTrack', '1'], ['globalPrivacyControl', true], ['webdriver', true], ['userAgent', 'GPTBot/1.2'], ['userAgent', 'Mozilla/5.0 (compatible; PetalBot; +https://webmaster.petalsearch.com/site/petalbot)'], ['userAgent', 'PetalBot/1.0'], ['userAgent', 'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)'], ['userAgent', 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)']]) {
+    for (const [name, value] of [['doNotTrack', '1'], ['globalPrivacyControl', true], ['webdriver', true], ['userAgent', 'GPTBot/1.2'], ['userAgent', 'Bytespider'], ['userAgent', 'Googlebot/2.1'], ['userAgent', 'Google-InspectionTool/1.0'], ['userAgent', 'AhrefsBot/7.0'], ['userAgent', 'SemrushBot/7'], ['userAgent', 'Twitterbot/1.0'], ['userAgent', 'LinkedInBot/1.0'], ['userAgent', 'Discordbot/2.0'], ['userAgent', 'TelegramBot/1.0'], ['userAgent', 'Mozilla/5.0 (compatible; PetalBot; +https://webmaster.petalsearch.com/site/petalbot)'], ['userAgent', 'PetalBot/1.0'], ['userAgent', 'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)'], ['userAgent', 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)']]) {
       const previous = navigatorMock[name]; navigatorMock[name] = value;
       api.captureDataFastGoal(config.goal); assert.equal(requests.length, before, name); navigatorMock[name] = previous;
     }
     storage.set('datafast_ignore', 'true');
     api.captureDataFastGoal(config.goal); assert.equal(requests.length, before, 'preserve prior DataFast opt-out');
     storage.delete('datafast_ignore');
+    cookies.set('datafast_ignore', 'true');
+    api.captureDataFastGoal(config.goal); assert.equal(requests.length, before, 'cookie owner opt-out vetoes goals');
+    const priorLocation = windowMock.location;
+    windowMock.location = new URL(`https://${config.domain}/`);
+    const ignoredVisit = api.mountDataFast('/'); ignoredVisit();
+    assert.equal(requests.length, before, 'cookie owner opt-out vetoes public visits');
+    windowMock.location = priorLocation;
+    cookies.set('datafast_ignore', 'false'); cookies.set('other_datafast_ignore', 'true');
+    api.captureDataFastGoal(config.goal); assert.equal(requests.length, before + 1, 'false and unrelated cookie flags keep real conversions');
+    before = requests.length;
+    cookies.delete('datafast_ignore'); cookies.delete('other_datafast_ignore');
+
     if (config.domain === 'phantomclaw.ai') {
       windowMock.__phantomclawAnalyticsAllowed = false;
       api.captureDataFastGoal(config.goal); assert.equal(requests.length, before, 'preserve product privacy gate');
