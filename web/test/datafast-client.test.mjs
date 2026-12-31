@@ -175,6 +175,24 @@ try {
     assert.equal(requests.at(-1).payload.href, 'https://www.1cv.app/');
     assert.equal(requests.at(-1).payload.domain, '1cv.app');
     alias(); windowMock.location = new URL('https://1cv.app/');
+    // AI application branding alone is eligible. Declared automation stays excluded.
+    for (const agent of [chrome, chrome + ' Claude/1.0', chrome + ' ChatGPT/1.0', chrome + ' Gemini/1.0', chrome + ' Copilot/1.0', chrome + ' Perplexity/1.0', chrome + ' Grok/1.0', chrome + ' Atlas/1.0', chrome + ' Comet/1.0', chrome + ' Other-GPTBot/1.0', chrome + ' GPTBot_Reader/1.0', chrome + ' Chrome-LighthouseTheme/1.0', chrome + ' Meta-WebIndexerReader/1.0', 'Mozilla/5.0 (Linux; Android 15; Pixel 9; wv) AppleWebKit/537.36 Version/4.0 Chrome/145.0.0.0 Mobile Safari/537.36']) {
+      navigatorMock.userAgent = agent;
+      const count = requests.length;
+      reloaded.captureDataFastGoal(config.goal);
+      assert.equal(requests.length, count + 1, agent);
+      assert.equal(requests.at(-1).payload.extraData.eventName, config.goal);
+      assert.equal(requests.at(-1).payload.language, 'en-SG');
+      assert.equal(Object.hasOwn(requests.at(-1).payload, 'userAgent'), false);
+    }
+    for (const name of ['GPTBot', 'Claude-User', 'ChatGPT-User', 'OAI-SearchBot', 'Perplexity-User', 'Googlebot-Image', 'AhrefsSiteAudit', 'Chrome-Lighthouse', 'meta-webindexer', 'ReflectionBot']) {
+      navigatorMock.userAgent = chrome + ' (' + name + '/1.0)';
+      const count = requests.length;
+      reloaded.captureDataFastGoal(config.goal);
+      assert.equal(requests.length, count, name);
+      if (typeof reloaded.prepareDataFastCheckoutAttribution === 'function') assert.equal(reloaded.prepareDataFastCheckoutAttribution(), false, name);
+    }
+    navigatorMock.userAgent = chrome;
     const changed = new Event('storage'); Object.defineProperty(changed, 'key', { value: api.dataFastConsentKey });
     windowMock.dispatchEvent(changed); assert.equal(api.hasDataFastConsent(), true, 'another tab accepts a successfully persisted explicit regrant');
     blockedCookies = true;

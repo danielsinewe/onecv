@@ -1,4 +1,3 @@
-import { classifyAICrawlerUserAgent } from '@datafast/ai-crawl';
 import { deleteCookie, generateSessionId, generateVisitorId, getCookie, getDeviceInfo, isInIframe, isLikelyBot, isValidSessionId, isValidVisitorId, } from 'datafast';
 const site = {
     "domain": "1cv.app",
@@ -41,8 +40,9 @@ const pending = new Set();
 const cookieNames = ['datafast_visitor_id', 'datafast_session_id', 'datafast_visitor_first_seen_at', 'datafast_visitor_session_count', 'datafast_session_start'];
 const qaKeys = ['qa', '__qa', 'test_mode', 'owner_preview', 'preview_qa', 'portfolio_internal', 'onecv_qa', 'launch_qa'];
 const sensitiveKeys = /^(?:token|access_?token|refresh_?token|id_?token|session_?id|session_?token|authorization|code)$/i;
-// Exact known crawler/link-preview products missing from the current SDK classifier.
-const previewAgents = /(?:^|[\s;(])(?:PetalBot|Bytespider|Googlebot|Google-InspectionTool|AhrefsBot|SemrushBot|Slackbot-LinkExpanding|facebookexternalhit|Twitterbot|LinkedInBot|Discordbot|TelegramBot)(?:\/[0-9.]+)?(?=$|[\s;,)])/i;
+// Named automation tokens reviewed against ai-crawl 1.0.9. Bare AI product
+// names and longer lookalikes stay eligible. The server observer uses its SDK.
+const previewAgents = /(?:^|[\s;(,])(?:ChatGPT-User|OAI-SearchBot|OAI-AdsBot|GPTBot|Claude-User|Claude-SearchBot|ClaudeBot|Perplexity-User|PerplexityBot|Google-InspectionTool|GoogleOther|Google-Extended|Google-CloudVertexBot|Google-Agent|Google-NotebookLM|Google-Read-Aloud|Googlebot|GoogleAgent|MistralAI-User|MistralAI-Index|Bingbot|msnbot|Applebot-Extended|Applebot|Amazonbot|Amzn-SearchBot|Amzn-User|DuckAssistBot|xAI-SearchBot|Grok-DeepSearch|GrokBot|xAI-Bot|xAI-Grok|xAI-Web-Crawler|meta-externalagent|meta-externalfetcher|FacebookBot|Kimi-User|Kimi-SearchBot|KimiBot|Doubaobot|Bytespider|TikTokSpider|ERNIEBot|YiyanBot|Baiduspider|Qwen-User|QwenBot|TongyiBot|AliyunBot|ChatGLM-Spider|DeepSeekBot|cohere-ai|cohere-training-data-crawler|AI2Bot|YouBot|CCBot|Googlebot-Image|Googlebot-Video|Googlebot-News|GoogleOther-Image|GoogleOther-Video|AdsBot-Google|AdsBot-Google-Mobile|Mediapartners-Google|anthropic-ai|PetalBot|Slackbot-LinkExpanding|facebookexternalhit|Twitterbot|LinkedInBot|Discordbot|TelegramBot|AhrefsBot|SemrushBot|Chrome-Lighthouse|AhrefsSiteAudit|meta-webindexer|HeadlessChrome|PhantomJS|YandexBot|DuckDuckBot|DataForSeoBot|ExaSearchBot|LinkupBot|ShapBot|KeenableBot|SofyaBot|CartographerBot|ReflectionBot)(?=$|[\s;/),])/i;
 const campaignValue = (() => {
     try {
         return new RegExp('^[\\p{L}\\p{N}][\\p{L}\\p{N} ._~+-]*$', 'u');
@@ -168,7 +168,6 @@ export function hasDataFastConsent() {
             window.location.protocol !== 'https:' || window.location.port ||
             getDataFastChoice()?.allowed !== true || isInIframe() || isLikelyBot() ||
             previewAgents.test(navigator.userAgent) ||
-            classifyAICrawlerUserAgent(navigator.userAgent) ||
             ['1', 'yes'].includes(navigator.doNotTrack ?? '') ||
             navigator.globalPrivacyControl)
             return false;
