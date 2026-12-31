@@ -132,3 +132,7 @@ h1 { font-size: clamp(4.1rem, 8.2vw, 7.8rem); line-height: .82; margin: 0; max-w
 }
 
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
+.analytics-consent { max-height: calc(100dvh - 40px); overflow-y: auto; }
+.analytics-consent [data-datafast-preferences] { margin: 18px 0 0; border: 0; border-top: 1px solid var(--ink); padding: 14px 0 0; }
+.analytics-consent [data-datafast-preferences] legend { font-size: .9rem; font-weight: 720; }

@@ -1,3 +1,4 @@
+import { captureDataFastGoal, dataFastConsentEvent, getDataFastChoice, hasDataFastConsent, mountDataFast, setDataFastChoice } from "./datafast-client.js";
 import { createLaunchTracker } from "./launch-events.js";
 import { createPublicAhrefs } from "./public-ahrefs.js";
 
@@ -7,31 +8,30 @@ const measurementId = "G-JCEGJ83QQN";
 const consentStorageKey = "onecv_google_analytics_consent";
 const validChoices = new Set(["granted", "denied"]);
 let currentConsent = null;
+function safeGtag(...args) { try { window.gtag?.(...args); } catch { /* Independent analytics choices stay usable. */ } }
 
-export const trackLaunchEvent = createLaunchTracker({
+const googleLaunch = createLaunchTracker({
   getConsent: () => currentConsent,
-  emit: (name, parameters) => {
-    try { window.gtag?.("event", name, parameters); } catch {}
-    try {
-      if (typeof window.datafast !== "function") {
-        const queue = [];
-        window.datafast = Object.assign((goal) => { queue.push([goal]); }, { q: queue });
-      }
-      window.datafast(name);
-    } catch {
-      // Analytics must not interrupt copying or setup.
-    }
-  },
-  location: window.location,
-  navigator: window.navigator,
+  emit: (name, parameters) => { try { window.gtag?.("event", name, parameters); } catch {} },
+  location: window.location, navigator: window.navigator,
 });
+const dataFastLaunch = createLaunchTracker({
+  getConsent: () => hasDataFastConsent() ? "granted" : "denied",
+  emit: (name) => captureDataFastGoal(name),
+  location: window.location, navigator: window.navigator,
+});
+export const trackLaunchEvent = (name) => {
+  const google = googleLaunch(name);
+  const datafast = dataFastLaunch(name);
+  return google || datafast;
+};
 
 window.dataLayer = window.dataLayer || [];
 window.gtag = window.gtag || function gtag() {
   window.dataLayer.push(arguments);
 };
 
-window.gtag("consent", "default", {
+safeGtag("consent", "default", {
   analytics_storage: "denied",
   ad_storage: "denied",
   ad_user_data: "denied",
@@ -50,7 +50,7 @@ function storedConsent() {
 
 function updateConsent(choice) {
   currentConsent = choice;
-  window.gtag("consent", "update", {
+  safeGtag("consent", "update", {
     analytics_storage: choice,
     ad_storage: "denied",
     ad_user_data: "denied",
@@ -73,12 +73,14 @@ tag.async = true;
 tag.src = `https://www.googletagmanager.com/gtag/js?id=${measurementId}`;
 document.head.append(tag);
 
-window.gtag("js", new Date());
-window.gtag("config", measurementId);
+safeGtag("js", new Date());
+safeGtag("config", measurementId);
 
 function addConsentControls() {
   ahrefs.sync();
   let nativeChoiceOnly = Boolean(initialConsent) && !initialAhrefsConsent;
+  let manuallyOpen = false;
+  mountDataFast(window.location.pathname);
   document.querySelector(".setup-preview video")?.addEventListener("ended", () => {
     trackLaunchEvent("onecv_setup_preview_completed");
   });
@@ -101,21 +103,48 @@ function addConsentControls() {
   banner.innerHTML = `
     <div>
       <strong>Optional analytics</strong>
-      <p>${nativeChoiceOnly ? "Allow optional Ahrefs public-page analytics? Your Google Analytics choice is kept. CV fields and setup commands are not shared with Ahrefs." : "Allow optional Google Analytics, DataFast goals and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off."}</p>
+      <p>${nativeChoiceOnly ? "Allow optional Ahrefs public-page analytics? Your Google Analytics choice is kept. CV fields and setup commands are not shared with Ahrefs." : "Allow optional Google Analytics and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off."}</p>
       <a href="/cookie-policy/">Cookie policy</a>
     </div>
-    <div class="analytics-consent-actions">
-      <button type="button" data-consent-choice="denied">Reject</button>
-      <button class="analytics-consent-allow" type="button" data-consent-choice="granted">Allow</button>
+    <div class="analytics-consent-actions" data-existing-analytics>
+      <button type="button" data-consent-choice="denied">Reject all optional</button>
+      <button class="analytics-consent-allow" type="button" data-consent-choice="granted">Allow Google + Ahrefs</button>
     </div>`;
+  const dataFastControls = document.createElement("fieldset");
+  dataFastControls.dataset.datafastPreferences = "";
+  dataFastControls.innerHTML = `<legend>Optional DataFast analytics</legend>
+    <p>Allow DataFast public visits and setup milestones? First-party analytics IDs last up to 30 days. CV entries, setup commands and private route details are excluded. Withdraw in Cookie settings. <a href="https://datafa.st/privacy-policy">DataFast privacy</a></p>
+    <div class="analytics-consent-actions"><button type="button" data-datafast-choice="denied">Decline DataFast</button><button type="button" data-datafast-choice="granted">Allow DataFast</button></div>`;
+  banner.append(dataFastControls);
   document.body.append(banner);
+  const refresh = () => {
+    const dataFastChoice = getDataFastChoice();
+    const dataFastOnly = Boolean(currentConsent) && Boolean(ahrefs.choice()) && !dataFastChoice && !manuallyOpen;
+    banner.querySelector("[data-existing-analytics]").hidden = dataFastOnly;
+    banner.querySelector("p").textContent = dataFastOnly
+      ? "Your Google Analytics and Ahrefs preferences stay as saved. Choose optional DataFast visits and milestones separately."
+      : nativeChoiceOnly ? "Allow optional Ahrefs public-page analytics? Your Google Analytics choice is kept. CV fields and setup commands are not shared with Ahrefs."
+      : "Allow optional Google Analytics and Ahrefs? Advertising stays off. Choose DataFast separately below.";
+    for (const button of dataFastControls.querySelectorAll("button")) {
+      button.setAttribute("aria-pressed", String(dataFastChoice?.allowed === (button.dataset.datafastChoice === "granted")));
+    }
+    banner.querySelector('[data-consent-choice="denied"]').textContent = nativeChoiceOnly ? "Decline Ahrefs" : "Reject all optional";
+    banner.querySelector('[data-consent-choice="granted"]').textContent = nativeChoiceOnly ? "Allow Ahrefs" : "Allow Google + Ahrefs";
+    if (!manuallyOpen) banner.hidden = Boolean(currentConsent && ahrefs.choice() && dataFastChoice);
+  };
+  dataFastControls.querySelectorAll("button").forEach((button) => {
+    button.addEventListener("click", () => { manuallyOpen = false; setDataFastChoice(button.dataset.datafastChoice === "granted"); refresh(); });
+  });
+  window.addEventListener(dataFastConsentEvent, refresh);
 
   const openBanner = () => {
     nativeChoiceOnly = false;
-    banner.querySelector("p").textContent = "Allow optional Google Analytics, DataFast goals and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off.";
+    manuallyOpen = true;
+    refresh();
+    banner.querySelector("p").textContent = "Allow optional Google Analytics and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off.";
     banner.hidden = false;
   };
-  const closeBanner = () => { banner.hidden = true; };
+  const closeBanner = () => { manuallyOpen = false; refresh(); };
 
   document.querySelectorAll("[data-analytics-settings]").forEach((button) => {
     button.addEventListener("click", openBanner);
@@ -123,6 +152,7 @@ function addConsentControls() {
 
   banner.querySelectorAll("[data-consent-choice]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (button.dataset.consentChoice === "denied" && !nativeChoiceOnly) setDataFastChoice(false);
       if (!nativeChoiceOnly) updateConsent(button.dataset.consentChoice);
       ahrefs.setChoice(button.dataset.consentChoice);
       nativeChoiceOnly = false;
@@ -130,7 +160,7 @@ function addConsentControls() {
     });
   });
 
-  if (initialConsent && initialAhrefsConsent) closeBanner();
+  refresh();
 }
 
 if (document.readyState === "loading") {

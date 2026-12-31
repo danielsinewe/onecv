@@ -1,0 +1,144 @@
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { stripTypeScriptTypes } from 'node:module';
+import { generateVisitorId, generateSessionId } from 'datafast';
+
+const config = {"domain": "1cv.app", "goal": "onecv_command_generated"};
+const source = fileURLToPath(new URL("../datafast-client.js", import.meta.url));
+const temporary = mkdtempSync(join(dirname(source), '.datafast-test-'));
+const saved = new Map();
+const replace = (key, value) => { saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { value, configurable: true, writable: true }); };
+const cookies = new Map();
+const storage = new Map();
+let cookieReads = 0;
+let cookieWrites = 0;
+let legacyTag = true;
+let blockedStorage = false;
+let blockedCookies = false;
+let timerId = 0;
+const timers = new Map();
+const requests = [];
+const windowMock = new EventTarget();
+windowMock.location = new URL(`https://${config.domain}/?utm_source=customer.example&utm_campaign=Dec_launch&utm_content=alice%40example.com&raw=secret#gclid`);
+windowMock.self = windowMock.top = windowMock.parent = windowMock;
+windowMock.innerWidth = 1280;
+windowMock.innerHeight = 720;
+windowMock.screen = { width: 1280, height: 800 };
+const navigatorMock = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36', language: 'en-SG', webdriver: false, hardwareConcurrency: 4 };
+windowMock.navigator = navigatorMock;
+const documentMock = {
+  referrer: 'https://customer.example/private/person?token=secret#fragment',
+  querySelector: () => legacyTag ? {} : null,
+  get cookie() { if (blockedCookies) throw Error('Cookies unavailable'); cookieReads++; return [...cookies].map(([key, value]) => key + '=' + value).join('; '); },
+  set cookie(value) {
+    if (blockedCookies) throw Error('Cookies unavailable');
+    cookieWrites++;
+    const [pair] = value.split(';');
+    const position = pair.indexOf('=');
+    const name = pair.slice(0, position), content = pair.slice(position + 1);
+    if (content) {
+      assert.match(value, /; Secure; SameSite=Lax/);
+      const seconds = Number(/Max-Age=([0-9]+)/.exec(value)?.[1]);
+      assert.ok(Number.isInteger(seconds) && seconds >= 0 && seconds <= 30 * 86400);
+    }
+    const expiry = /(?:^|;)\s*expires=([^;]+)/i.exec(value)?.[1];
+    if (/max-age=0(?:;|$)/i.test(value) || expiry && Date.parse(expiry) < Date.now()) cookies.delete(name);
+    else cookies.set(name, content);
+  },
+};
+const local = {
+  getItem(key) { if (blockedStorage) throw Error('Storage unavailable'); return storage.get(key) ?? null; },
+  setItem(key, value) { if (blockedStorage) throw Error('Storage unavailable'); storage.set(key, value); },
+  removeItem(key) { if (blockedStorage) throw Error('Storage unavailable'); storage.delete(key); },
+};
+try {
+  replace('window', windowMock); replace('document', documentMock); replace('navigator', navigatorMock);
+  replace('screen', windowMock.screen); replace('localStorage', local); replace('sessionStorage', local);
+  replace('fetch', async (url, options) => { assert.equal(url, 'https://datafa.st/api/events'); requests.push({ ...options, payload: JSON.parse(options.body) }); return new Response('{}'); });
+  replace('setTimeout', (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; });
+  replace('clearTimeout', id => timers.delete(id));
+  const visitor = generateVisitorId(), session = generateSessionId();
+  cookies.set('datafast_visitor_id', visitor); cookies.set('datafast_session_id', session);
+  cookies.set('datafast_visitor_first_seen_at', encodeURIComponent(new Date(Date.now() - 7 * 86400000).toISOString()));
+  cookies.set('datafast_visitor_session_count', '3');
+  const modulePath = join(temporary, 'client.mjs');
+  writeFileSync(modulePath, stripTypeScriptTypes(readFileSync(source, 'utf8')));
+  const api = await import(pathToFileURL(modulePath).href);
+  const stop = api.mountDataFast('/');
+  try {
+    api.captureDataFastGoal(config.goal);
+    assert.equal(requests.length, 0); assert.equal(cookieReads, 0); assert.equal(cookieWrites, 0);
+    api.setDataFastChoice(true); assert.equal(requests.length, 0, 'old tag is sole owner before cutover');
+    api.setDataFastChoice(false); assert.equal(cookies.get('datafast_visitor_id'), visitor);
+    legacyTag = false;
+    api.setDataFastChoice(true);
+    assert.equal(requests.length, 1);
+    const view = requests[0].payload;
+    assert.equal(view.type, 'pageview'); assert.equal(view.visitorId, visitor); assert.equal(view.sessionId, session);
+    assert.equal(view.visitorSessionNumber, 3); assert.equal(view.referrer, 'https://customer.example/');
+    assert.equal(view.href, `https://${config.domain}/?utm_source=customer.example&utm_campaign=Dec_launch`);
+    assert.equal(requests[0].credentials, 'omit'); assert.equal(requests[0].referrerPolicy, 'no-referrer');
+    assert.doesNotMatch(JSON.stringify(view), /alice|secret|private|gclid|@/);
+    api.captureDataFastGoal(config.goal);
+    assert.equal(requests.at(-1).payload.visitorId, visitor); assert.equal(requests.at(-1).payload.sessionId, session);
+    assert.equal(requests.at(-1).payload.extraData.eventName, config.goal);
+    const chrome = navigatorMock.userAgent;
+    navigatorMock.userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS;FBAV/521.0.0.45.97;FBBV/650000000]';
+    const people = requests.length; api.captureDataFastGoal(config.goal); assert.equal(requests.length, people + 1, 'real Facebook in-app browser remains eligible');
+    navigatorMock.userAgent = chrome;
+    let before = requests.length;
+    const duplicate = api.mountDataFast('/'); duplicate(); assert.equal(requests.length, before);
+    const originalNow = Date.now;
+    try { Date.now = () => originalNow() + 60000; windowMock.dispatchEvent(new Event('focus')); }
+    finally { Date.now = originalNow; }
+    assert.equal(requests.length, before, 'returning focus cannot inflate pageviews');
+    const raced = api.mountDataFast('/person/private-id'); raced(); assert.equal(requests.length, before);
+    windowMock.location = new URL(`https://${config.domain}/person/private-id?token=secret#profile`);
+    api.captureDataFastGoal(config.goal);
+    assert.equal(requests.at(-1).payload.href, `https://${config.domain}/conversion`);
+    assert.doesNotMatch(JSON.stringify(requests.at(-1).payload), /private|person|secret|profile|token/);
+    before = requests.length;
+    api.captureDataFastGoal('forged_goal'); assert.equal(requests.length, before);
+    for (const [name, value] of [['doNotTrack', '1'], ['globalPrivacyControl', true], ['webdriver', true], ['userAgent', 'GPTBot/1.2'], ['userAgent', 'Mozilla/5.0 (compatible; PetalBot; +https://webmaster.petalsearch.com/site/petalbot)'], ['userAgent', 'PetalBot/1.0'], ['userAgent', 'Slackbot-LinkExpanding 1.0 (+https://api.slack.com/robots)'], ['userAgent', 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)']]) {
+      const previous = navigatorMock[name]; navigatorMock[name] = value;
+      api.captureDataFastGoal(config.goal); assert.equal(requests.length, before, name); navigatorMock[name] = previous;
+    }
+    storage.set('datafast_ignore', 'true');
+    api.captureDataFastGoal(config.goal); assert.equal(requests.length, before, 'preserve prior DataFast opt-out');
+    storage.delete('datafast_ignore');
+    if (config.domain === 'phantomclaw.ai') {
+      windowMock.__phantomclawAnalyticsAllowed = false;
+      api.captureDataFastGoal(config.goal); assert.equal(requests.length, before, 'preserve product privacy gate');
+      delete windowMock.__phantomclawAnalyticsAllowed;
+    }
+    const unrelated = new Event('storage'); Object.defineProperty(unrelated, 'key', { value: 'another-provider' });
+    windowMock.dispatchEvent(unrelated); assert.equal(requests.length, before);
+    windowMock.location = new URL(`https://${config.domain}/?owner_preview=1`);
+    api.captureDataFastGoal(config.goal); assert.equal(requests.length, before);
+    for (const query of ['session_id=secret', 'utm_source=' + 'x'.repeat(3000)]) {
+      windowMock.location = new URL(`https://${config.domain}/?${query}`);
+      const hidden = api.mountDataFast('/'); hidden(); assert.equal(requests.length, before);
+    }
+    windowMock.location = new URL(`https://${config.domain}/`);
+    api.setDataFastChoice(false);
+    assert.ok(requests.some(request => request.signal.aborted), 'withdrawal aborts pending requests');
+    assert.equal(api.hasDataFastConsent(), false); assert.equal(cookies.has('datafast_visitor_id'), false);
+    api.captureDataFastGoal(config.goal); assert.equal(requests.length, before);
+    for (const expiresAt of [Date.now() - 1, Date.now() + 31 * 86400000, 'never']) {
+      storage.set(api.dataFastConsentKey, JSON.stringify({ allowed: true, expiresAt })); assert.equal(api.hasDataFastConsent(), false);
+    }
+    storage.set(api.dataFastConsentKey, 'invalid'); assert.equal(api.hasDataFastConsent(), false);
+    blockedStorage = true; blockedCookies = true;
+    api.setDataFastChoice(true); assert.equal(api.hasDataFastConsent(), true);
+    api.captureDataFastGoal(config.goal); const memory = requests.at(-1).payload;
+    api.captureDataFastGoal(config.goal); assert.equal(requests.at(-1).payload.visitorId, memory.visitorId); assert.equal(requests.at(-1).payload.sessionId, memory.sessionId);
+    api.setDataFastChoice(false); assert.equal(api.hasDataFastConsent(), false);
+    console.log('Verified real SDK privacy gates, tag hold, legacy ID continuity, shared conversion identity, private virtual goal, no private visits, sanitized referrals/campaigns and blocked storage for', config.domain);
+  } finally { stop(); }
+  assert.equal(timers.size, 0);
+} finally {
+  rmSync(temporary, { recursive: true, force: true });
+  for (const [key, descriptor] of saved) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
+}
