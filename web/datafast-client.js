@@ -20,7 +20,11 @@ const site = {
         "onecv_setup_preview_completed": "/conversion"
     },
     "globalPrefix": "",
-    "aliases": {}
+    "aliases": {},
+    "hosts": [
+        "1cv.app",
+        "www.1cv.app"
+    ]
 };
 export const dataFastConsentKey = site.key;
 export const dataFastConsentEvent = site.key + ':change';
@@ -160,7 +164,7 @@ export function setDataFastChoice(allowed) {
 }
 export function hasDataFastConsent() {
     try {
-        if (typeof window === 'undefined' || window.location.hostname !== site.domain ||
+        if (typeof window === 'undefined' || !site.hosts.includes(window.location.hostname) ||
             window.location.protocol !== 'https:' || window.location.port ||
             getDataFastChoice()?.allowed !== true || isInIframe() || isLikelyBot() ||
             previewAgents.test(navigator.userAgent) ||
@@ -206,7 +210,7 @@ function publicHref(url) {
         sensitive)
         return null;
     const publicPath = site.aliases[path] ?? path;
-    const href = new URL(publicPath, 'https://' + site.domain);
+    const href = new URL(publicPath, url.origin);
     href.search = campaigns(url).toString();
     return href.href;
 }
@@ -289,7 +293,7 @@ function send(goal) {
             ? site.goals[goal] : null;
         if (goal !== undefined && !virtual)
             return;
-        const href = page ?? (virtual ? 'https://' + site.domain + virtual : null);
+        const href = page ?? (virtual ? url.origin + virtual : null);
         if (!href) {
             lastPage = '';
             return;

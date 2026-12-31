@@ -158,6 +158,11 @@ try {
     assert.equal(cookies.has(api.dataFastDenialCookie), false);
     assert.equal(JSON.parse(storage.get(api.dataFastConsentKey)).allowed, true);
     const resumed = requests.length; reloaded.captureDataFastGoal(config.goal); assert.equal(requests.length, resumed + 1, 'successful persisted regrant resumes actual SDK delivery');
+    windowMock.location = new URL('https://www.1cv.app/');
+    const alias = reloaded.mountDataFast('/');
+    assert.equal(requests.at(-1).payload.href, 'https://www.1cv.app/');
+    assert.equal(requests.at(-1).payload.domain, '1cv.app');
+    alias(); windowMock.location = new URL('https://1cv.app/');
     const changed = new Event('storage'); Object.defineProperty(changed, 'key', { value: api.dataFastConsentKey });
     windowMock.dispatchEvent(changed); assert.equal(api.hasDataFastConsent(), true, 'another tab accepts a successfully persisted explicit regrant');
     blockedCookies = true;
