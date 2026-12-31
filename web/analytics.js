@@ -10,7 +10,18 @@ let currentConsent = null;
 
 export const trackLaunchEvent = createLaunchTracker({
   getConsent: () => currentConsent,
-  emit: (name, parameters) => window.gtag("event", name, parameters),
+  emit: (name, parameters) => {
+    try { window.gtag?.("event", name, parameters); } catch {}
+    try {
+      if (typeof window.datafast !== "function") {
+        const queue = [];
+        window.datafast = Object.assign((goal) => { queue.push([goal]); }, { q: queue });
+      }
+      window.datafast(name);
+    } catch {
+      // Analytics must not interrupt copying or setup.
+    }
+  },
   location: window.location,
   navigator: window.navigator,
 });
@@ -90,7 +101,7 @@ function addConsentControls() {
   banner.innerHTML = `
     <div>
       <strong>Optional analytics</strong>
-      <p>${nativeChoiceOnly ? "Allow optional Ahrefs public-page analytics? Your Google Analytics choice is kept. CV fields and setup commands are not shared with Ahrefs." : "Allow optional Google Analytics and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off."}</p>
+      <p>${nativeChoiceOnly ? "Allow optional Ahrefs public-page analytics? Your Google Analytics choice is kept. CV fields and setup commands are not shared with Ahrefs." : "Allow optional Google Analytics, DataFast goals and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off."}</p>
       <a href="/cookie-policy/">Cookie policy</a>
     </div>
     <div class="analytics-consent-actions">
@@ -101,7 +112,7 @@ function addConsentControls() {
 
   const openBanner = () => {
     nativeChoiceOnly = false;
-    banner.querySelector("p").textContent = "Allow optional Google Analytics and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off.";
+    banner.querySelector("p").textContent = "Allow optional Google Analytics, DataFast goals and Ahrefs to help improve 1CV? Ahrefs receives public page paths, never CV fields or setup commands. Advertising stays off.";
     banner.hidden = false;
   };
   const closeBanner = () => { banner.hidden = true; };
