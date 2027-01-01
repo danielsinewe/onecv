@@ -7,6 +7,19 @@ import { generateVisitorId, generateSessionId } from 'datafast';
 
 const config = {"domain": "1cv.app", "goal": "onecv_command_generated", "key": "onecv_datafast_consent_v1"};
 const source = fileURLToPath(new URL("../datafast-client.js", import.meta.url));
+
+// Reviewed policy fixtures are explicit and independent of the runtime expression.
+const previousAgents = "ChatGPT-User|OAI-SearchBot|OAI-AdsBot|GPTBot|Claude-User|Claude-SearchBot|ClaudeBot|Perplexity-User|PerplexityBot|Google-InspectionTool|GoogleOther|Google-Extended|Google-CloudVertexBot|Google-Agent|Google-NotebookLM|Google-Read-Aloud|Googlebot|GoogleAgent|MistralAI-User|MistralAI-Index|Bingbot|msnbot|Applebot-Extended|Applebot|Amazonbot|Amzn-SearchBot|Amzn-User|DuckAssistBot|xAI-SearchBot|Grok-DeepSearch|GrokBot|xAI-Bot|xAI-Grok|xAI-Web-Crawler|meta-externalagent|meta-externalfetcher|FacebookBot|Kimi-User|Kimi-SearchBot|KimiBot|Doubaobot|Bytespider|TikTokSpider|ERNIEBot|YiyanBot|Baiduspider|Qwen-User|QwenBot|TongyiBot|AliyunBot|ChatGLM-Spider|DeepSeekBot|cohere-ai|cohere-training-data-crawler|AI2Bot|YouBot|CCBot|Googlebot-Image|Googlebot-Video|Googlebot-News|GoogleOther-Image|GoogleOther-Video|AdsBot-Google|AdsBot-Google-Mobile|Mediapartners-Google|anthropic-ai|PetalBot|Slackbot-LinkExpanding|facebookexternalhit|Twitterbot|LinkedInBot|Discordbot|TelegramBot|AhrefsBot|SemrushBot|Chrome-Lighthouse|AhrefsSiteAudit|meta-webindexer|HeadlessChrome|PhantomJS|YandexBot|DuckDuckBot|DataForSeoBot|ExaSearchBot|LinkupBot|ShapBot|KeenableBot|SofyaBot|CartographerBot|ReflectionBot".split('|');
+const additionalAgents = "GeedoShopProductFinder|GeedoProductFinder|Epochal-Search|ibou-search|MJ12bot|Baiduspider-render|SemrushBot-BA|Barkrowler|BraveSearchBot|Stripebot|BingPreview|MojeekBot|deSearchBot|RiverBot|KyprosaBot|SeznamBot|SERankingBacklinksBot|Qwantbot|HaloBot|WebXtrendBot|DotBot|ISONSearchBot|FeedFetcher-Google|Pinterestbot|ZoominfoBot|KamataBot|StackScopeBot|Coccocbot-web|AprycoBot|BufferLinkPreviewBot|HarkBot|AIWebIndex".split('|');
+const expectedAgents = [...previousAgents, ...additionalAgents];
+assert.equal(previousAgents.length, 90);
+assert.equal(additionalAgents.length, 32);
+assert.equal(new Set(expectedAgents).size, 122);
+const runtimeAgent = /const previewAgents = \/(.*)\/([a-z]*);/.exec(readFileSync(source, 'utf8'));
+assert.ok(runtimeAgent);
+assert.equal(runtimeAgent[2], 'i');
+assert.equal(runtimeAgent[1], String.raw`(?:^|[\s;(,])(?:${expectedAgents.join('|')})(?=$|[\s;/),])`);
+
 const temporary = mkdtempSync(join(dirname(source), '.datafast-test-'));
 const saved = new Map();
 const replace = (key, value) => { saved.set(key, Object.getOwnPropertyDescriptor(globalThis, key)); Object.defineProperty(globalThis, key, { value, configurable: true, writable: true }); };
@@ -14,6 +27,7 @@ const cookies = new Map();
 const storage = new Map();
 let cookieReads = 0;
 let cookieWrites = 0;
+let identityWrites = 0;
 let legacyTag = true;
 let blockedStorage = false;
 let failedWrites = false;
@@ -40,6 +54,7 @@ const documentMock = {
     const [pair] = value.split(';');
     const position = pair.indexOf('=');
     const name = pair.slice(0, position), content = pair.slice(position + 1);
+    if (content && name.startsWith('datafast_') && !/max-age=0(?:;|$)/i.test(value)) identityWrites++;
     if (content) {
       assert.match(value, /; Secure; SameSite=Lax/);
       const seconds = Number(/Max-Age=([0-9]+)/.exec(value)?.[1]);
@@ -185,13 +200,47 @@ try {
       assert.equal(requests.at(-1).payload.language, 'en-SG');
       assert.equal(Object.hasOwn(requests.at(-1).payload, 'userAgent'), false);
     }
-    for (const name of ['GPTBot', 'Claude-User', 'ChatGPT-User', 'OAI-SearchBot', 'Perplexity-User', 'Googlebot-Image', 'AhrefsSiteAudit', 'Chrome-Lighthouse', 'meta-webindexer', 'ReflectionBot']) {
-      navigatorMock.userAgent = chrome + ' (' + name + '/1.0)';
-      const count = requests.length;
-      reloaded.captureDataFastGoal(config.goal);
-      assert.equal(requests.length, count, name);
-      if (typeof reloaded.prepareDataFastCheckoutAttribution === 'function') assert.equal(reloaded.prepareDataFastCheckoutAttribution(), false, name);
+    // Exercise the real mounted sender and goal path, with fetch intercepted above.
+    for (const name of expectedAgents) {
+      for (const agent of [name, name + '/1.0', name + ' 1.0',
+        'Mozilla/5.0 (compatible; ' + name + '; +https://crawler.example/)',
+        chrome + ' (' + name + '/1.0)', chrome + ' (' + name.toUpperCase() + '/1.0)',
+        chrome + ',' + name + '/1.0']) {
+        navigatorMock.userAgent = agent;
+        const count = requests.length, writes = identityWrites;
+        const unmount = reloaded.mountDataFast('/');
+        reloaded.captureDataFastGoal(config.goal);
+        unmount();
+        assert.equal(requests.length, count, agent);
+        assert.equal(identityWrites, writes, 'no analytics identity creation: ' + agent);
+        assert.equal(cookies.has('datafast_visitor_id'), false, agent);
+        assert.equal(cookies.has('datafast_session_id'), false, agent);
+      }
     }
+    const lookalikes = additionalAgents.flatMap(name => [
+      'Not' + name, name + 'Reader', name + '-Reader', name + '_Reader',
+      'Other-' + name, 'Other_' + name,
+    ]);
+    for (const marker of [...lookalikes, 'Bravebot', 'Google-Lens', 'Dataprovider.com', 'WoxaSearch', 'UnknownBrowser']) {
+      navigatorMock.userAgent = chrome + ' (' + marker + '/1.0)';
+      reloaded.mountDataFast(null)();
+      const count = requests.length;
+      const unmount = reloaded.mountDataFast('/');
+      reloaded.captureDataFastGoal(config.goal);
+      unmount();
+      assert.equal(requests.length, count + 2, 'eligible human visit and goal: ' + marker);
+      assert.equal(requests.at(-2).payload.type, 'pageview', marker);
+      assert.equal(requests.at(-1).payload.extraData.eventName, config.goal, marker);
+      assert.equal(requests.at(-1).payload.language, 'en-SG', marker);
+      assert.equal(Object.hasOwn(requests.at(-1).payload, 'userAgent'), false, marker);
+    }
+    // The existing SDK independently rejects an absent declaration.
+    navigatorMock.userAgent = '';
+    const absentCount = requests.length;
+    const absentUnmount = reloaded.mountDataFast('/');
+    reloaded.captureDataFastGoal(config.goal);
+    absentUnmount();
+    assert.equal(requests.length, absentCount, 'preserve SDK absent-UA exclusion');
     navigatorMock.userAgent = chrome;
     const changed = new Event('storage'); Object.defineProperty(changed, 'key', { value: api.dataFastConsentKey });
     windowMock.dispatchEvent(changed); assert.equal(api.hasDataFastConsent(), true, 'another tab accepts a successfully persisted explicit regrant');
