@@ -74,7 +74,7 @@ const local = {
 try {
   replace('window', windowMock); replace('document', documentMock); replace('navigator', navigatorMock);
   replace('screen', windowMock.screen); replace('localStorage', local); replace('sessionStorage', local);
-  replace('fetch', async (url, options) => { assert.equal(url, 'https://datafa.st/api/events'); requests.push({ ...options, payload: JSON.parse(options.body) }); return new Response('{}'); });
+  replace('fetch', async (url, options) => { assert.equal(url, 'https://datafa.st/api/events'); requests.push({ ...options, payload: JSON.parse(options.body) }); return new Response(JSON.stringify({ replay: { sampleRate: 100, excludedPaths: [] } })); });
   replace('setTimeout', (fn, delay) => { timers.set(++timerId, { fn, delay }); return timerId; });
   replace('clearTimeout', id => timers.delete(id));
   const visitor = generateVisitorId(), session = generateSessionId();
@@ -91,9 +91,19 @@ try {
     api.setDataFastChoice(true); assert.equal(requests.length, 0, 'old tag is sole owner before cutover');
     api.setDataFastChoice(false); assert.equal(cookies.get('datafast_visitor_id'), visitor);
     legacyTag = false;
+    const replaySnapshots = [], replayResponses = [];
+    const unsubscribeReplay = api.subscribeDatafastReplayPageviews(snapshot => { replaySnapshots.push(snapshot); return body => replayResponses.push(body); });
     api.setDataFastChoice(true);
     assert.equal(requests.length, 1);
+    assert.equal(replaySnapshots.length, 1, 'observer prepares only the original pageview');
+    const originalReplay = replaySnapshots[0];
+    assert.equal(originalReplay.valid(), true);
+    await new Promise(setImmediate);
+    assert.equal(replayResponses[0].replay.sampleRate, 100, 'actual successful fetch response reaches its observer');
     const view = requests[0].payload;
+    assert.equal(originalReplay.visitorId, view.visitorId);
+    assert.equal(originalReplay.sessionId, view.sessionId);
+    assert.ok(originalReplay.expiresAt <= Date.now() + 30 * 60_000);
     assert.equal(view.type, 'pageview'); assert.equal(view.visitorId, visitor); assert.equal(view.sessionId, session);
     assert.equal(view.visitorSessionNumber, 3); assert.equal(view.referrer, 'https://customer.example/');
     assert.equal(view.href, `https://${config.domain}/?utm_source=customer.example&utm_campaign=Dec_launch`);
@@ -102,6 +112,10 @@ try {
     api.captureDataFastGoal(config.goal);
     assert.equal(requests.at(-1).payload.visitorId, visitor); assert.equal(requests.at(-1).payload.sessionId, session);
     assert.equal(requests.at(-1).payload.extraData.eventName, config.goal);
+    assert.equal(replaySnapshots.length, 1, 'goal responses cannot establish replay');
+    api.setDataFastChoice(true);
+    assert.equal(originalReplay.valid(), false, 'even a same-document regrant invalidates the original revision');
+    unsubscribeReplay();
     const chrome = navigatorMock.userAgent;
     navigatorMock.userAgent = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS;FBAV/521.0.0.45.97;FBBV/650000000]';
     const people = requests.length; api.captureDataFastGoal(config.goal); assert.equal(requests.length, people + 1, 'real Facebook in-app browser remains eligible');

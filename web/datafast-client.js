@@ -25,11 +25,46 @@ const site = {
         "www.1cv.app"
     ]
 };
+let replayObserver;
+export function subscribeDatafastReplayPageviews(observer) {
+    replayObserver = observer;
+    return () => { if (replayObserver === observer)
+        replayObserver = undefined; };
+}
+function revokeReplay() {
+    try {
+        if (typeof window !== 'undefined')
+            window.dispatchEvent(new Event('datafast-replay-revoke'));
+    }
+    catch { /* Optional UI bridge. */ }
+}
+function prepareReplay(snapshot) {
+    try {
+        return replayObserver?.(snapshot);
+    }
+    catch {
+        return undefined;
+    }
+}
+async function replayResponse(response, receive) {
+    if (!receive)
+        return;
+    try {
+        receive(response.ok === true && typeof response.json === 'function' ? await response.json() : null);
+    }
+    catch {
+        try {
+            receive(null);
+        }
+        catch { /* Optional observer. */ }
+    }
+}
 export const dataFastConsentKey = site.key;
 export const dataFastConsentEvent = site.key + ':change';
 export const dataFastDenialCookie = '__Host-' + site.key + '_denied';
 const lifetime = 30 * 24 * 60 * 60 * 1000;
 let memoryChoice = null;
+let consentRevision = 0;
 let memoryOnly = false;
 let memoryVeto = false;
 let deniedChoice = null;
@@ -80,6 +115,8 @@ export function getDataFastChoice() {
     }
 }
 function clearIdentity() {
+    consentRevision++;
+    revokeReplay();
     identity = null;
     lastPage = '';
     pending.forEach(controller => controller.abort());
@@ -111,6 +148,7 @@ function clearIdentity() {
     catch { /* Optional state only. */ }
 }
 function stopWithoutPermission() {
+    revokeReplay();
     identity = null;
     lastPage = '';
     pending.forEach(controller => controller.abort());
@@ -123,6 +161,8 @@ function stopWithoutPermission() {
     catch { /* No persistent choice. */ }
 }
 export function setDataFastChoice(allowed) {
+    consentRevision++;
+    revokeReplay();
     memoryChoice = { allowed, expiresAt: Date.now() + lifetime };
     if (!allowed) {
         memoryVeto = true;
@@ -205,8 +245,10 @@ function campaigns(url) {
 function publicHref(url) {
     const path = url.pathname === '/' ? '/' : url.pathname.replace(/\/$/, '');
     let sensitive = false;
-    url.searchParams.forEach((_value, key) => { if (sensitiveKeys.test(key))
-        sensitive = true; });
+    url.searchParams.forEach((_value, key) => {
+        if (sensitiveKeys.test(key))
+            sensitive = true;
+    });
     if (!site.paths.includes(path) || url.search.length > 2048 ||
         sensitive)
         return null;
@@ -234,12 +276,14 @@ function referrerDomain() {
 function ids(expiresAt) {
     const now = Date.now();
     if (!identity) {
-        const read = (name) => { try {
-            return getCookie(name);
-        }
-        catch {
-            return null;
-        } };
+        const read = (name) => {
+            try {
+                return getCookie(name);
+            }
+            catch {
+                return null;
+            }
+        };
         const visitor = read('datafast_visitor_id');
         const session = read('datafast_session_id');
         const firstSeen = read('datafast_visitor_first_seen_at');
@@ -320,12 +364,41 @@ function send(goal) {
             stopWithoutPermission();
             return;
         }
+        const revision = consentRevision;
+        const sentPair = { visitorId: person.visitorId, sessionId: person.sessionId };
+        const sentChoice = JSON.stringify(choice);
+        const deadline = Math.min(Date.now() + 30 * 60_000, choice.expiresAt);
+        const receive = !goal ? prepareReplay({
+            websiteId: site.websiteId, ...sentPair, expiresAt: deadline,
+            valid: () => {
+                try {
+                    if (consentRevision !== revision || JSON.stringify(getDataFastChoice()) !== sentChoice || !hasDataFastConsent() ||
+                        !identity || identity.visitorId !== sentPair.visitorId || identity.sessionId !== sentPair.sessionId ||
+                        Date.now() >= deadline || Date.now() - identity.touched >= 30 * 60_000 ||
+                        document.querySelector('script[data-website-id="' + site.websiteId + '"]'))
+                        return false;
+                    const visitor = getCookie('datafast_visitor_id'), session = getCookie('datafast_session_id');
+                    const matchingCookies = document.cookie.split(';').every(part => {
+                        const index = part.indexOf('=');
+                        const name = part.slice(0, index).trim();
+                        if (!['datafast_visitor_id', 'datafast_session_id'].includes(name))
+                            return true;
+                        const value = decodeURIComponent(part.slice(index + 1));
+                        return value === (name === 'datafast_visitor_id' ? sentPair.visitorId : sentPair.sessionId);
+                    });
+                    return matchingCookies && (!visitor || visitor === sentPair.visitorId) && (!session || session === sentPair.sessionId);
+                }
+                catch {
+                    return false;
+                }
+            },
+        }) : undefined;
         pending.add(controller);
         void fetch('https://datafa.st/api/events', {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true,
             signal: controller.signal, body: JSON.stringify(payload),
-        }).catch(() => { }).finally(() => pending.delete(controller));
+        }).then(response => replayResponse(response, receive)).catch(() => { }).finally(() => pending.delete(controller));
         if (!goal)
             lastPage = href;
     }
