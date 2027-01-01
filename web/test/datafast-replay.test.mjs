@@ -210,3 +210,36 @@ check('preexisting relative recorder scripts are an unknown-owner conflict', f =
   f.prepare()(config); const script = f.w.document.createElement('script'); script.src = '/_datafast/recording/js/recorder.js'; f.w.document.head.append(script);
   f.api.startDatafastReplay(true); assert.equal(f.w.document.scripts.length, 1); assert.equal(f.api.datafastReplayState(), 'unavailable');
 });
+
+for (const placement of ['scope', 'blocked root']) {
+  for (const [namespace, name] of [
+    ['http://www.w3.org/1999/xhtml', 'private-customer-alice'],
+    ['http://www.w3.org/1999/xhtml', 'unknown'],
+    ['urn:private-customer-alice', 'div'],
+    ['http://www.w3.org/2000/svg', 'private-customer-alice'],
+    ['http://www.w3.org/2000/svg', 'div'],
+    ['http://www.w3.org/1999/xhtml', 'svg'],
+  ]) check('unreviewed retained name or namespace before activation: '+placement+' '+namespace+' '+name, f => {
+    const node = f.w.document.createElementNS(namespace, name);
+    (placement === 'scope' ? f.scope : f.w.document.body).append(node);
+    f.prepare()(config); f.api.startDatafastReplay(true);
+    assert.equal(f.w.document.scripts.length, 0);
+    assert.equal(f.api.datafastReplayState(), 'unavailable');
+  });
+}
+check('initial constructed document stylesheet prevents recorder bootstrap', f => {
+  f.w.document.adoptedStyleSheets = [new f.w.CSSStyleSheet()];
+  f.prepare()(config); f.api.startDatafastReplay(true);
+  assert.equal(f.w.document.scripts.length, 0);
+  assert.equal(f.api.datafastReplayState(), 'unavailable');
+});
+check('late constructed document stylesheet vetoes dispatch without a DOM mutation', f => {
+  f.start();
+  const observer = new f.w.MutationObserver(() => {});
+  observer.observe(f.w.document, { subtree: true, childList: true, attributes: true, characterData: true });
+  f.w.document.adoptedStyleSheets = [new f.w.CSSStyleSheet()];
+  assert.equal(observer.takeRecords().length, 0);
+  observer.disconnect();
+  assert.throws(() => f.starts[0].getVisitorId(), /no longer permitted/);
+  assert.equal(f.api.datafastReplayState(), 'off');
+});

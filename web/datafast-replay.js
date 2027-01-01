@@ -83,6 +83,7 @@ function valid(allowHidden = false) {
             context.valid() &&
             !document.querySelector('[data-df-unmask]') &&
             !hasOpenShadowRoot() &&
+            (document.adoptedStyleSheets?.length ?? 0) === 0 &&
             !hasPrivateValue());
     }
     catch {
@@ -136,6 +137,16 @@ function hasPrivateValue() {
 }
 function block(element) { if (!element.hasAttribute('data-df-block'))
     element.setAttribute('data-df-block', ''); }
+// The native serializer retains raw names even on blocked placeholders.
+// Only reviewed page markup and the existing synthetic fixture vocabulary qualify.
+const reviewedHtmlTags = new Set('script style html head body main section div h1 h2 h3 p span article aside header footer nav a button form input label figure figcaption img video source track code br'.split(' '));
+function reviewedElement(element) {
+  if (element.namespaceURI === 'http://www.w3.org/1999/xhtml')
+    return reviewedHtmlTags.has(element.localName) && element.tagName === element.localName.toUpperCase();
+  // SVG content is blocked at its root; descendants are never serialized.
+  return element.namespaceURI === 'http://www.w3.org/2000/svg' &&
+    element.localName === 'svg' && element.tagName === 'svg' && element.hasAttribute('data-df-block');
+}
 function hasOpenShadowRoot() {
     return [document.documentElement, ...document.documentElement.querySelectorAll('*')].some(element => element.shadowRoot !== null);
 }
@@ -159,6 +170,7 @@ function auditDocument() {
     for (const element of [document.documentElement, ...document.documentElement.querySelectorAll('*')]) {
         if (element.parentElement?.closest('[data-df-block]'))
             continue;
+        if (!reviewedElement(element)) return false;
         if (!reviewedClasses.has(element.getAttribute('class') ?? ''))
             return false;
         if (element.hasAttribute('data-df-block'))
