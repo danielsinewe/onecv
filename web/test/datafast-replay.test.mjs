@@ -43,9 +43,16 @@ check('original eligible config forces masking and exact identity and recording 
   assert.equal(options.getVisitorId(), 'visitor'); assert.equal(options.getSessionId(), 'session');
   for (const selector of ['head', 'aside', 'footer']) assert.ok(f.w.document.querySelector(selector).hasAttribute('data-df-block'));
 });
-check('activation waits for the one original response', f => {
-  const receive = f.prepare(); f.api.startDatafastReplay(true);
-  assert.equal(f.w.document.scripts.length, 0); receive(config); f.load(); assert.equal(f.api.datafastReplayState(), 'active');
+check('early action stays off; original grant publishes readiness and needs a fresh action', f => {
+  const receive = f.prepare(); let publications = 0;
+  const unsubscribe = f.api.subscribeDatafastReplay(() => publications++);
+  assert.equal(f.api.datafastReplayCanStart(), false);
+  f.api.startDatafastReplay(false); f.api.startDatafastReplay(true);
+  assert.equal(f.api.datafastReplayState(), 'off'); assert.equal(f.w.document.scripts.length, 0);
+  receive(config); assert.equal(f.api.datafastReplayCanStart(), true);
+  assert.ok(publications > 0); assert.equal(f.w.document.scripts.length, 0);
+  f.api.startDatafastReplay(true); f.load(); assert.equal(f.api.datafastReplayState(), 'active');
+  unsubscribe();
 });
 check('native handle restart binds getters to the current context and new guard', f => {
   f.start(); const getter = f.starts[0].getVisitorId;
@@ -172,14 +179,14 @@ test('actual homepage bootstrap registers scope and original observer before sen
   w.eval(`var exports = {}; ${code}; window.api = exports;`);
   const api = w.api;
   const scope = w.document.querySelector('#how-it-works'); scope.getClientRects = () => [{ width: 300, height: 200 }];
-  let observer, sends = 0;
+  let observer, receive, sends = 0;
   const sender = {
     dataFastConsentEvent: 'fixture-consent', getDataFastChoice: () => ({ allowed: true, expiresAt: 9999999999999 }), hasDataFastConsent: () => true,
     setDataFastChoice: () => {}, captureDataFastGoal: () => {},
     subscribeDatafastReplayPageviews: callback => { observer = callback; return () => {}; },
     mountDataFast: () => {
       sends++;
-      observer({ websiteId: 'site', visitorId: 'visitor', sessionId: 'session', expiresAt: Date.now() + 60_000, valid: () => true })(config);
+      receive = observer({ websiteId: 'site', visitorId: 'visitor', sessionId: 'session', expiresAt: Date.now() + 60_000, valid: () => true });
     },
   };
   const modules = {
@@ -193,7 +200,9 @@ test('actual homepage bootstrap registers scope and original observer before sen
   try {
     w.eval(`var exports = {}; var require = key => window.modules[key]; ${analytics}`);
     w.document.dispatchEvent(new w.Event('DOMContentLoaded'));
-    assert.equal(sends, 1); assert.equal(api.datafastReplayCanStart(), true);
+    assert.equal(sends, 1); assert.equal(api.datafastReplayCanStart(), false);
+    assert.equal(w.document.querySelector('[data-replay-start]').disabled, true);
+    receive(config); assert.equal(api.datafastReplayCanStart(), true);
     assert.equal(w.document.querySelector('[data-replay-start]').disabled, false);
     api.startDatafastReplay(true);
     const script = w.document.querySelector(`script[src="${scriptUrl}"]`); assert.ok(script);
@@ -242,4 +251,60 @@ check('late constructed document stylesheet vetoes dispatch without a DOM mutati
   observer.disconnect();
   assert.throws(() => f.starts[0].getVisitorId(), /no longer permitted/);
   assert.equal(f.api.datafastReplayState(), 'off');
+});
+
+for (const stage of ['grant', 'loading', 'active']) {
+  for (const change of ['remove', 'remove-restore', 'add']) check('marker mutation vetoes '+stage+' '+change, f => {
+    f.w.document.head.setAttribute('data-df-block', '');
+    f.prepare()(config);
+    if (stage !== 'grant') f.api.startDatafastReplay(true);
+    if (stage === 'active') f.load();
+    const target = change === 'add' ? f.w.document.querySelector('[data-datafast-public-guide]') : f.w.document.head;
+    if (change !== 'add') {
+      target.removeAttribute('data-df-block');
+      if (change === 'remove-restore') target.setAttribute('data-df-block', '');
+    } else target.setAttribute('data-df-block', '');
+    if (stage === 'active') assert.throws(() => f.starts[0].getVisitorId());
+    else if (stage === 'loading') {
+      const script = Array.from(f.w.document.scripts).find(script => script.src.includes('/recording/js/recorder.js'));
+      if (script?.onload) f.load();
+    } else f.api.startDatafastReplay(true);
+    assert.notEqual(f.api.datafastReplayState(), 'active');
+    if (stage !== 'active') assert.equal(f.starts.length, 0);
+  });
+}
+for (const change of ['remove', 'replace', 'src', 'integrity', 'crossOrigin', 'referrerPolicy']) check('owned pending script pin rejects '+change, f => {
+  f.prepare()(config); f.api.startDatafastReplay(true);
+  const script = Array.from(f.w.document.scripts).find(script => script.src.includes('/recording/js/recorder.js'));
+  const loaded = script.onload;
+  if (change === 'remove') script.remove();
+  else if (change === 'replace') script.replaceWith(script.cloneNode());
+  else script[change] = change === 'src' ? 'https://invalid.example/recorder.js' : 'tampered';
+  let starts = 0;
+  f.w.datafastRecorder = { start() { starts++; throw Error('Must not start'); } };
+  loaded();
+  assert.equal(starts, 0); assert.equal(f.api.datafastReplayState(), 'unavailable');
+});
+check('saved onload callback after Stop never revives or publishes ready', f => {
+  f.prepare()(config); f.api.startDatafastReplay(true);
+  const script = Array.from(f.w.document.scripts).find(script => script.src.includes('/recording/js/recorder.js'));
+  const loaded = script.onload; f.api.stopDatafastReplay(false);
+  f.w.datafastRecorder = { start() { throw Error('Must not start'); } };
+  loaded(); assert.equal(f.api.datafastReplayState(), 'off'); assert.equal(f.starts.length, 0);
+});
+check('loaded owned script pin stays required at dispatch', f => {
+  f.prepare()(config); f.api.startDatafastReplay(true); f.load();
+  Array.from(f.w.document.scripts).find(script => script.src.includes('/recording/js/recorder.js')).remove();
+  assert.throws(() => f.starts[0].getVisitorId());
+});
+
+for (const change of ['src', 'integrity', 'crossOrigin', 'referrerPolicy', 'remove-restore']) check('pending script history rejects transient '+change, f => {
+  f.prepare()(config); f.api.startDatafastReplay(true);
+  const script = Array.from(f.w.document.scripts).find(script => script.src.includes('/recording/js/recorder.js'));
+  const loaded = script.onload;
+  if (change === 'remove-restore') { script.remove(); f.w.document.head.append(script); }
+  else { const attribute = change.toLowerCase(), original = script.getAttribute(attribute); script.setAttribute(attribute, change === 'src' ? 'https://invalid.example/recorder.js' : 'tampered'); if (original === null) script.removeAttribute(attribute); else script.setAttribute(attribute, original); }
+  let starts = 0;
+  f.w.datafastRecorder = { start() { starts++; throw Error('Must not start'); } };
+  loaded(); assert.equal(starts, 0); assert.equal(f.api.datafastReplayState(), 'unavailable');
 });

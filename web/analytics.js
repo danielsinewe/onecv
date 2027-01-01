@@ -146,7 +146,7 @@ function addConsentControls() {
     const state = datafastReplayState();
     replayControls.querySelector('[data-replay-start]').disabled = !datafastReplayCanStart() || state === 'active' || state === 'waiting';
     replayControls.querySelector('[data-replay-stop]').disabled = state !== 'active' && state !== 'waiting';
-    replayControls.querySelector('[data-replay-status]').textContent = state === 'active' ? 'Masked replay active for the static section.' : state === 'waiting' ? 'Waiting for recording permission from DataFast.' : datafastReplayCanStart() ? 'Replay is off. Start is optional.' : 'Replay is off or unavailable. It requires a clean eligible pageview, DataFast consent, and no profile/setup interaction.';
+    replayControls.querySelector('[data-replay-status]').textContent = state === 'active' ? 'Masked replay active for the static section.' : state === 'waiting' ? 'Loading the masked recorder.' : datafastReplayCanStart() ? 'Replay is off. Start is optional.' : 'Replay is off or unavailable. It requires a clean eligible pageview, DataFast consent, and no profile/setup interaction.';
   };
   replayControls.querySelector('[data-replay-start]').addEventListener('click', event => { startDatafastReplay(event.isTrusted); refreshReplay(); });
   replayControls.querySelector('[data-replay-stop]').addEventListener('click', () => stopDatafastReplay(false));

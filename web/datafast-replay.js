@@ -1,5 +1,8 @@
 'use client';
 const startupTimeout = 10_000;
+const recorderUrl = 'https://1cv.app/_datafast/recording/js/recorder.js';
+let loadedScript;
+let trustedRecorder;
 const guideUrl = 'https://1cv.app/';
 const integrity = 'sha384-6OHbTJ8ZCm1r3cpNJwyLULKob2saRicJKOpDpg3hXluvaWFxqQq2v0ccHOIWxkkO';
 let scope;
@@ -20,6 +23,42 @@ let handle;
 let handleIdentity;
 let script;
 let recorderReady = false;
+// Coverage belongs to the original pageview context, including pending startup.
+// Mutation history, rather than current closest(), catches remove/restore pairs.
+let boundaryGuard;
+let boundaryInvalid = false;
+function boundaryRecordsUnsafe(records) {
+  const owned = script ?? loadedScript;
+  return records.some(record => {
+    if (record.type === 'attributes') return record.attributeName === 'data-df-block' ||
+      (record.target === owned && ['src', 'integrity', 'crossorigin', 'referrerpolicy'].includes(record.attributeName ?? ''));
+    return !!owned && Array.from(record.removedNodes).some(node => node === owned || node.contains(owned));
+  });
+}
+function boundaryUnsafe() {
+  if (boundaryRecordsUnsafe(boundaryGuard?.takeRecords() ?? [])) boundaryInvalid = true;
+  return boundaryInvalid;
+}
+function watchBoundaries() {
+  boundaryGuard?.disconnect();
+  boundaryInvalid = false;
+  boundaryGuard = new MutationObserver(records => {
+    if (boundaryRecordsUnsafe(records)) {
+      boundaryInvalid = true;
+      stopDatafastReplay();
+    }
+  });
+  boundaryGuard.observe(document.documentElement, {
+    attributes: true, attributeFilter: ['data-df-block', 'src', 'integrity', 'crossorigin', 'referrerpolicy'],
+    childList: true, subtree: true,
+  });
+}
+function pinnedScript(element) {
+  return !!element?.isConnected && element.ownerDocument === document &&
+    element.src === recorderUrl && element.integrity === integrity &&
+    element.crossOrigin === 'anonymous' && element.referrerPolicy === 'no-referrer';
+}
+
 let domGuard;
 let startupTimer;
 let expiryTimer;
@@ -74,7 +113,9 @@ export function parseDatafastReplayConfig(body) {
 function valid(allowHidden = false) {
   privacyRecords?.(privateObserver?.takeRecords() ?? []);
     try {
-        return (!!context &&
+        return (!boundaryUnsafe() &&
+            (!recorderReady || (pinnedScript(loadedScript) && window.datafastRecorder === trustedRecorder)) &&
+            !!context &&
             !terminal &&
             !!scope?.isConnected &&
             isDatafastGuideUrl() &&
@@ -99,8 +140,11 @@ export function stopDatafastReplay(clearContext = true) {
     domGuard?.disconnect();
     domGuard = undefined;
     permission = false;
-    if (clearContext)
+    if (clearContext) {
         context = undefined;
+        boundaryGuard?.disconnect();
+        boundaryGuard = undefined;
+    }
     if (clearContext && expiryTimer !== undefined)
         clearTimeout(expiryTimer);
     if (clearContext)
@@ -211,6 +255,8 @@ export function protectDatafastGuide() {
             break;
     }
     scope.querySelectorAll('a, nav, template, header, footer, script, style, img, picture, svg, video, audio, source, track, canvas, iframe, object, embed, form, input, textarea, select, button, [contenteditable], [data-sensitive], [role="dialog"]').forEach(block);
+    // Discard only marker writes performed synchronously by this reviewed audit.
+    boundaryGuard?.takeRecords();
     return auditDocument();
 }
 function withoutBootstrapProbe(records) {
@@ -262,6 +308,7 @@ function activate(token) {
         const guard = (records) => {
             if (!valid() || !auditDocument() ||
                 records.some(record => {
+                    if (record.type === 'attributes' && record.attributeName === 'data-df-block') return true;
                     if (record.type === 'childList' && mutationHasShadowRoot(record))
                         return true;
                     const target = record.target instanceof Element
@@ -348,7 +395,12 @@ function startIfReady() {
     script.crossOrigin = 'anonymous';
     script.referrerPolicy = 'no-referrer';
     script.async = true;
+    const pendingScript = script;
     script.onload = () => {
+        if (token !== generation || script !== pendingScript) return;
+        if (boundaryUnsafe() || !pinnedScript(pendingScript)) return refuse();
+        trustedRecorder = window.datafastRecorder;
+        loadedScript = pendingScript;
         recorderReady = true;
         script = undefined;
         activate(token);
@@ -365,6 +417,7 @@ export function startDatafastReplay(explicitAction) {
         return;
     if (!valid() || !renderedScope())
         return refuse();
+    if (!context?.config) return;
     if (state === 'active' || permission)
         return;
     permission = true;
@@ -383,6 +436,7 @@ export function prepareDatafastReplayPageview(snapshot) {
     stopDatafastReplay();
     const pageview = { ...snapshot, config: undefined };
     context = pageview;
+    watchBoundaries();
     expiryTimer = setTimeout(() => stopDatafastReplay(), Math.max(0, pageview.expiresAt - Date.now()));
     publish('off');
     return (body) => {
@@ -392,10 +446,10 @@ export function prepareDatafastReplayPageview(snapshot) {
         if (!config)
             return refuse();
         pageview.config = config;
-        startIfReady();
+        publish('off');
     };
 }
-export const datafastReplayCanStart = () => !!context && valid();
+export const datafastReplayCanStart = () => !!context?.config && valid();
 /** Layout cleanup runs before this guide's DOM is replaced during SPA updates. */
 export function mountDatafastGuide(element) {
     stopDatafastReplay();
