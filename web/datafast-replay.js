@@ -328,7 +328,7 @@ function startIfReady() {
         return activate(token);
     if (script)
         return;
-    if (!recorderReady && (window.datafastRecorder || document.querySelector('script[src="https://datafa.st/js/recorder.js"],script[src="' + new URL('/_datafast/recording/js/recorder.js', guideUrl).href + '"]')))
+    if (!recorderReady && (window.datafastRecorder || [...document.scripts].some(element => ['https://datafa.st/js/recorder.js', new URL('/_datafast/recording/js/recorder.js', guideUrl).href].includes(element.src))))
         return refuse();
     script = document.createElement('script');
     script.src = new URL('/_datafast/recording/js/recorder.js', guideUrl).href;

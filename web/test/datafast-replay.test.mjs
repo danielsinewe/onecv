@@ -205,3 +205,8 @@ test('actual homepage bootstrap registers scope and original observer before sen
     assert.equal(sends, 1);
   } finally { api.stopDatafastReplay(); w.close(); }
 });
+
+check('preexisting relative recorder scripts are an unknown-owner conflict', f => {
+  f.prepare()(config); const script = f.w.document.createElement('script'); script.src = '/_datafast/recording/js/recorder.js'; f.w.document.head.append(script);
+  f.api.startDatafastReplay(true); assert.equal(f.w.document.scripts.length, 1); assert.equal(f.api.datafastReplayState(), 'unavailable');
+});
