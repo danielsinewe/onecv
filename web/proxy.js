@@ -14,7 +14,11 @@ export default function proxy(request, context) {
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/$/, "") || "/";
   if (
-    url.hostname === "1cv.app" &&
+    ["1cv.app", "www.1cv.app"].includes(url.hostname) &&
+    url.protocol === "https:" &&
+    !url.port &&
+    !url.username &&
+    !url.password &&
     ["GET", "HEAD"].includes(request.method) &&
     publicPaths.has(pathname)
   ) {
